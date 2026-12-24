@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#080d17">
+    <title>StreamForge | Iniciar sesión</title>
+    <link rel="stylesheet" href="/css/styles.css">
+    <script src="/js/auth.js" defer></script>
+</head>
+<body class="auth-page">
+    <main class="auth-layout">
+        <section class="auth-story" aria-label="StreamForge">
+            <a class="brand" href="/" aria-label="StreamForge, inicio">
+                <span class="brand-mark" aria-hidden="true">SF</span>
+                <span class="brand-name">STREAM<span>FORGE</span></span>
+            </a>
+            <div class="auth-story-copy">
+                <p class="eyebrow"><span class="eyebrow-mark"></span> TU ESPACIO DE STREAMING</p>
+                <h2>Las historias que te gustan, <span>más cerca.</span></h2>
+                <p>Entra para continuar explorando el catálogo de StreamForge.</p>
+                <div class="auth-feature">
+                    <span class="auth-feature-icon" aria-hidden="true">▶</span>
+                    <span><strong>Reproducción adaptativa</strong><small>Impulsada por MPEG-DASH</small></span>
+                </div>
+            </div>
+            <p class="auth-aside-note">STREAMFORGE <span>·</span> VIDEO PLATFORM</p>
+        </section>
+
+        <section class="auth-card" aria-labelledby="login-title">
+            <div class="auth-card-top">
+                <span class="auth-kicker">CUENTA STREAMFORGE</span>
+                <a class="auth-back" href="/">Volver al catálogo</a>
+            </div>
+            <p class="eyebrow">BIENVENIDO DE NUEVO</p>
+            <h1 id="login-title">Iniciar sesión</h1>
+            <p class="auth-subtitle">Accede a tu cuenta para continuar.</p>
+
+            <form id="loginForm">
+                <label class="form-field" for="email">
+                    <span>Correo electrónico</span>
+                    <input id="email" name="email" type="email"
+                           autocomplete="email" placeholder="tu@email.com" required>
+                </label>
+
+                <label class="form-field" for="password">
+                    <span>Contraseña</span>
+                    <input id="password" name="password" type="password"
+                           autocomplete="current-password" placeholder="Tu contraseña" required>
+                </label>
+
+                <p id="formMessage" class="form-message" role="alert" aria-live="polite"></p>
+                <button class="button button-primary auth-submit" type="submit">Entrar</button>
+            </form>
+
+            <p class="auth-switch">¿Todavía no tienes cuenta?
+                <a href="/register.html">Regístrate</a>
+            </p>
+            <p class="auth-legal">Al continuar, accedes a tu espacio personal de StreamForge.</p>
+        </section>
+    </main>
+</body>
+</html>
