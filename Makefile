@@ -1,4 +1,4 @@
-```makefile
+
 # ==========================================
 # StreamForge - Práctica 3 Kubernetes
 # ==========================================
@@ -32,4 +32,3 @@ import-pro:
 # Eliminar imagen local
 clean:
 	docker rmi $(IMAGE)
-```
