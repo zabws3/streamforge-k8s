@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: streamforge-config
+  namespace: pro
+data:
+  MYSQL_HOST: mysql
+  MYSQL_PORT: "3306"
+  MYSQL_DATABASE: streamforge
+  MINIO_ENDPOINT: http://silo:9000
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  COOKIE_SECURE: "false"
+  SEED_DEMO_USERS: "false"
