@@ -13,7 +13,7 @@ STORAGE_VERSION := 1.0
 STORAGE_IMAGE := $(STORAGE_NAME):$(STORAGE_VERSION)
 STORAGE_DOCKERFILE := storage/Dockerfile
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro validate-infra validate-infra-dev validate-infra-pro
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro validate-infra validate-infra-dev validate-infra-pro deploy-app deploy-app-dev deploy-app-pro validate-app validate-app-dev validate-app-pro
 
 help:
 	@echo "Comandos disponibles:"
@@ -29,6 +29,8 @@ help:
 	@echo "  make delete-pro     Eliminar cluster PRO"
 	@echo "  make delete-clusters Eliminar ambos clusters"
 	@echo "  make setup          Preparar clusters, namespaces y Secrets"
+	@echo "  make deploy-app     Construir, importar y desplegar StreamForge en DEV y PRO"
+	@echo "  make validate-app   Validar rollouts, endpoints, probes y dependencias de StreamForge"
 	@echo "  make clean          Eliminar imágenes Docker locales"
 
 # Construir ambas imágenes
@@ -144,3 +146,37 @@ validate-infra-pro:
 	kubectl --context k3d-pro rollout status deployment/silo -n pro --timeout=10m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
 	kubectl --context k3d-pro rollout status deployment/redis -n pro --timeout=5m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
 	kubectl --context k3d-pro get pods,services,pvc -n pro -o wide
+
+# Desplegar StreamForge (infraestructura y Secrets existentes se reutilizan)
+deploy-app: deploy-app-dev deploy-app-pro
+
+deploy-app-dev: build-app
+	kubectl --context k3d-dev get secret streamforge-secrets -n dev -o name >/dev/null
+	kubectl --context k3d-dev get configmap streamforge-config -n dev -o name >/dev/null
+	k3d image import $(IMAGE) -c dev
+	kubectl --context k3d-dev apply -f k8s/dev/app.yaml
+
+deploy-app-pro: build-app
+	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
+	kubectl --context k3d-pro get configmap streamforge-config -n pro -o name >/dev/null
+	k3d image import $(IMAGE) -c pro
+	kubectl --context k3d-pro apply -f k8s/pro/app.yaml
+
+# Validar el rollout y probar endpoints/dependencias desde cada réplica
+validate-app: validate-app-dev validate-app-pro
+
+validate-app-dev:
+	kubectl --context k3d-dev rollout status deployment/streamforge -n dev --timeout=3m || { kubectl --context k3d-dev get pods,services,endpoints -n dev -o wide; kubectl --context k3d-dev get events -n dev --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-dev get deployment/streamforge service/streamforge endpoints/streamforge -n dev -o wide
+	@for pod in $$(kubectl --context k3d-dev get pods -n dev -l app=streamforge -o jsonpath='{.items[*].metadata.name}'); do \
+		echo "Validando $$pod"; \
+		kubectl --context k3d-dev exec -n dev "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(process.env.REDIS_HOST){console.error("REDIS_HOST must be unset in DEV");process.exitCode=1}else console.log("Redis disabled in DEV")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
+	done
+
+validate-app-pro:
+	kubectl --context k3d-pro rollout status deployment/streamforge -n pro --timeout=3m || { kubectl --context k3d-pro get pods,services,endpoints -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-pro get deployment/streamforge service/streamforge endpoints/streamforge -n pro -o wide
+	@for pod in $$(kubectl --context k3d-pro get pods -n pro -l app=streamforge -o jsonpath='{.items[*].metadata.name}'); do \
+		echo "Validando $$pod"; \
+		kubectl --context k3d-pro exec -n pro "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(!process.env.REDIS_HOST||!process.env.REDIS_PORT){console.error("Redis env missing in PRO");process.exitCode=1}else console.log("Redis env configured")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
+	done
