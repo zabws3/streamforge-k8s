@@ -13,8 +13,7 @@ STORAGE_VERSION := 1.0
 STORAGE_IMAGE := $(STORAGE_NAME):$(STORAGE_VERSION)
 STORAGE_DOCKERFILE := storage/Dockerfile
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters
-
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup
 
 help:
 	@echo "Comandos disponibles:"
@@ -28,7 +27,8 @@ help:
 	@echo "  make create-clusters Crear ambos clusters"
 	@echo "  make delete-dev     Eliminar cluster DEV"
 	@echo "  make delete-pro     Eliminar cluster PRO"
-	@echo "  make delete-clusters Eliminar ambos clusters"	
+	@echo "  make delete-clusters Eliminar ambos clusters"
+	@echo "  make setup          Preparar clusters y namespaces"
 	@echo "  make clean          Eliminar imágenes Docker locales"
 
 # Construir ambas imágenes
@@ -54,19 +54,21 @@ import-pro:
 clean:
 	docker rmi $(IMAGE) $(STORAGE_IMAGE)
 
-# Crear cluster DEV
+# Crear cluster DEV si no existe
 create-dev:
-	k3d cluster create dev \
-		--servers 1 \
-		--agents 1 \
-		-p "8081:80@loadbalancer"
+	@if ! k3d cluster list -o json | grep -q '"name":"dev"'; then \
+		k3d cluster create dev --servers 1 --agents 1 -p "8081:80@loadbalancer"; \
+	else \
+		echo "El cluster DEV ya existe"; \
+	fi
 
-# Crear cluster PRO
+# Crear cluster PRO si no existe
 create-pro:
-	k3d cluster create pro \
-		--servers 1 \
-		--agents 1 \
-		-p "8080:80@loadbalancer"
+	@if ! k3d cluster list -o json | grep -q '"name":"pro"'; then \
+		k3d cluster create pro --servers 1 --agents 1 -p "8080:80@loadbalancer"; \
+	else \
+		echo "El cluster PRO ya existe"; \
+	fi
 
 # Crear ambos clusters
 create-clusters: create-dev create-pro
@@ -81,3 +83,10 @@ delete-pro:
 
 # Eliminar ambos clusters
 delete-clusters: delete-dev delete-pro
+
+# Preparar infraestructura inicial
+setup: create-clusters
+	kubectl --context k3d-dev create namespace dev --dry-run=client -o yaml | kubectl apply -f -
+	kubectl --context k3d-dev create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+	kubectl --context k3d-pro create namespace pro --dry-run=client -o yaml | kubectl apply -f -
+	kubectl --context k3d-pro create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
