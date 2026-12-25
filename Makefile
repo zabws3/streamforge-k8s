@@ -28,7 +28,7 @@ help:
 	@echo "  make delete-dev     Eliminar cluster DEV"
 	@echo "  make delete-pro     Eliminar cluster PRO"
 	@echo "  make delete-clusters Eliminar ambos clusters"
-	@echo "  make setup          Preparar clusters y namespaces"
+	@echo "  make setup          Preparar clusters, namespaces y Secrets"
 	@echo "  make clean          Eliminar imágenes Docker locales"
 
 # Construir ambas imágenes
@@ -86,7 +86,22 @@ delete-clusters: delete-dev delete-pro
 
 # Preparar infraestructura inicial
 setup: create-clusters
-	kubectl --context k3d-dev create namespace dev --dry-run=client -o yaml | kubectl apply -f -
-	kubectl --context k3d-dev create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
-	kubectl --context k3d-pro create namespace pro --dry-run=client -o yaml | kubectl apply -f -
-	kubectl --context k3d-pro create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+	@echo "Creando namespaces..."
+	kubectl --context k3d-dev create namespace dev --dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
+	kubectl --context k3d-dev create namespace monitoring --dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
+	kubectl --context k3d-pro create namespace pro --dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
+	kubectl --context k3d-pro create namespace monitoring --dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
+
+	@echo "Creando Secret DEV..."
+	@test -f k8s/dev/secrets.env || (echo "ERROR: falta k8s/dev/secrets.env" && exit 1)
+	kubectl --context k3d-dev create secret generic streamforge-secrets \
+		-n dev \
+		--from-env-file=k8s/dev/secrets.env \
+		--dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
+
+	@echo "Creando Secret PRO..."
+	@test -f k8s/pro/secrets.env || (echo "ERROR: falta k8s/pro/secrets.env" && exit 1)
+	kubectl --context k3d-pro create secret generic streamforge-secrets \
+		-n pro \
+		--from-env-file=k8s/pro/secrets.env \
+		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
