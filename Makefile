@@ -13,7 +13,7 @@ STORAGE_VERSION := 1.0
 STORAGE_IMAGE := $(STORAGE_NAME):$(STORAGE_VERSION)
 STORAGE_DOCKERFILE := storage/Dockerfile
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro validate-infra validate-infra-dev validate-infra-pro
 
 help:
 	@echo "Comandos disponibles:"
@@ -105,3 +105,42 @@ setup: create-clusters
 		-n pro \
 		--from-env-file=k8s/pro/secrets.env \
 		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
+
+# Desplegar la infraestructura de ambos entornos
+deploy-infra: deploy-infra-dev deploy-infra-pro
+
+deploy-infra-dev: build import-dev
+	kubectl --context k3d-dev get secret streamforge-secrets -n dev -o name >/dev/null
+	kubectl --context k3d-dev apply -f k8s/dev/configmap.yaml -f k8s/dev/mysql.yaml -f k8s/dev/silo.yaml
+
+deploy-infra-pro: build import-pro
+	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
+	kubectl --context k3d-pro apply -f k8s/pro/configmap.yaml -f k8s/pro/mysql.yaml -f k8s/pro/silo.yaml -f k8s/pro/redis.yaml
+
+# Esperar a que los servicios de infraestructura estén preparados
+validate-infra: validate-infra-dev validate-infra-pro
+
+validate-infra-dev:
+	@if kubectl --context k3d-dev get nodes -o jsonpath='{range .items[*]}{range .spec.taints[*]}{.key}{"\n"}{end}{end}' | grep -q '^node.kubernetes.io/disk-pressure$$'; then \
+		echo "ERROR: DiskPressure taint blocks scheduling in k3d-dev"; \
+		kubectl --context k3d-dev get nodes -o wide; \
+		kubectl --context k3d-dev get pods,pvc -n dev -o wide; \
+		kubectl --context k3d-dev get events -n dev --sort-by=.lastTimestamp | tail -n 15; \
+		exit 1; \
+	fi
+	kubectl --context k3d-dev rollout status statefulset/mysql -n dev --timeout=5m || { kubectl --context k3d-dev get pods,pvc -n dev -o wide; kubectl --context k3d-dev get events -n dev --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-dev rollout status deployment/silo -n dev --timeout=10m || { kubectl --context k3d-dev get pods,pvc -n dev -o wide; kubectl --context k3d-dev get events -n dev --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-dev get pods,services,pvc -n dev -o wide
+
+validate-infra-pro:
+	@if kubectl --context k3d-pro get nodes -o jsonpath='{range .items[*]}{range .spec.taints[*]}{.key}{"\n"}{end}{end}' | grep -q '^node.kubernetes.io/disk-pressure$$'; then \
+		echo "ERROR: DiskPressure taint blocks scheduling in k3d-pro"; \
+		kubectl --context k3d-pro get nodes -o wide; \
+		kubectl --context k3d-pro get pods,pvc -n pro -o wide; \
+		kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 15; \
+		exit 1; \
+	fi
+	kubectl --context k3d-pro rollout status statefulset/mysql -n pro --timeout=5m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-pro rollout status deployment/silo -n pro --timeout=10m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-pro rollout status deployment/redis -n pro --timeout=5m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
+	kubectl --context k3d-pro get pods,services,pvc -n pro -o wide
