@@ -13,7 +13,7 @@ STORAGE_VERSION := 1.0
 STORAGE_IMAGE := $(STORAGE_NAME):$(STORAGE_VERSION)
 STORAGE_DOCKERFILE := storage/Dockerfile
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro validate-infra validate-infra-dev validate-infra-pro deploy-app deploy-app-dev deploy-app-pro validate-app validate-app-dev validate-app-pro
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro validate-app validate-app-dev validate-app-pro
 
 help:
 	@echo "Comandos disponibles:"
@@ -29,7 +29,10 @@ help:
 	@echo "  make delete-pro     Eliminar cluster PRO"
 	@echo "  make delete-clusters Eliminar ambos clusters"
 	@echo "  make setup          Preparar clusters, namespaces y Secrets"
+	@echo "  make deploy-infra   Desplegar infraestructura y cargar media en DEV y PRO"
+	@echo "  make upload-media   Volver a cargar media en Silo DEV y PRO"
 	@echo "  make deploy-app     Construir, importar y desplegar StreamForge en DEV y PRO"
+	@echo "  make init-db        Inicializar/verificar el esquema MySQL en DEV y PRO"
 	@echo "  make validate-app   Validar rollouts, endpoints, probes y dependencias de StreamForge"
 	@echo "  make clean          Eliminar imágenes Docker locales"
 
@@ -109,16 +112,54 @@ setup: create-clusters
 		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
 
 # Desplegar la infraestructura de ambos entornos
-deploy-infra: deploy-infra-dev deploy-infra-pro
+# Construir una sola vez; desplegar ambos entornos y cargar el vídeo en cada Silo.
+deploy-infra: build deploy-infra-dev deploy-infra-pro
 
-deploy-infra-dev: build import-dev
+deploy-infra-dev: import-dev
 	kubectl --context k3d-dev get secret streamforge-secrets -n dev -o name >/dev/null
 	kubectl --context k3d-dev apply -f k8s/dev/configmap.yaml -f k8s/dev/mysql.yaml -f k8s/dev/silo.yaml
+	kubectl --context k3d-dev rollout status deployment/silo -n dev --timeout=10m
+	$(MAKE) upload-media-dev
 
-deploy-infra-pro: build import-pro
+deploy-infra-pro: import-pro
 	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
 	kubectl --context k3d-pro apply -f k8s/pro/configmap.yaml -f k8s/pro/mysql.yaml -f k8s/pro/silo.yaml -f k8s/pro/redis.yaml
+	kubectl --context k3d-pro rollout status deployment/silo -n pro --timeout=10m
+	$(MAKE) upload-media-pro
 
+# Subir MPD/M4S directamente desde la máquina local usando mc pipe.
+# No requiere tar, find ni copiar directorios dentro de la imagen minimalista de Silo.
+upload-media: upload-media-dev upload-media-pro
+
+upload-media-dev: CONTEXT = k3d-dev
+upload-media-dev: NAMESPACE = dev
+upload-media-dev: LABEL = DEV
+upload-media-dev: upload-media-env
+
+upload-media-pro: CONTEXT = k3d-pro
+upload-media-pro: NAMESPACE = pro
+upload-media-pro: LABEL = PRO
+upload-media-pro: upload-media-env
+
+upload-media-env:
+	@test -d media/video || (echo "ERROR: no existe media/video" && exit 1)
+	@POD=$$(kubectl --context $(CONTEXT) get pods -n $(NAMESPACE) -l app=silo -o jsonpath='{.items[0].metadata.name}'); \
+	 test -n "$$POD" || (echo "ERROR: no se encontró el Pod de Silo $(LABEL)" && exit 1); \
+	 echo "Subiendo archivos MPD/M4S desde media/video a Silo $(LABEL) ($$POD)..."; \
+	 mpd_count=$$(find media/video -type f -name '*.mpd' | wc -l); \
+	 m4s_count=$$(find media/video -type f -name '*.m4s' | wc -l); \
+	 test "$$mpd_count" -gt 0 || (echo "ERROR: no hay archivos .mpd en media/video" && exit 1); \
+	 test "$$m4s_count" -gt 0 || (echo "ERROR: no hay archivos .m4s en media/video" && exit 1); \
+	 find media/video -type f -name '*.mpd' | while IFS= read -r file; do \
+	   relative=$${file#media/video/}; \
+	   echo "Subiendo manifiesto: $$relative"; \
+	   kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-manifests/video/$$relative'" < "$$file" || exit 1; \
+	 done; \
+	 find media/video -type f -name '*.m4s' | while IFS= read -r file; do \
+	   relative=$${file#media/video/}; \
+	   echo "Subiendo segmento: $$relative"; \
+	   kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-chunks/video/$$relative'" < "$$file" || exit 1; \
+	 done
 # Esperar a que los servicios de infraestructura estén preparados
 validate-infra: validate-infra-dev validate-infra-pro
 
@@ -147,18 +188,61 @@ validate-infra-pro:
 	kubectl --context k3d-pro rollout status deployment/redis -n pro --timeout=5m || { kubectl --context k3d-pro get pods,pvc -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
 	kubectl --context k3d-pro get pods,services,pvc -n pro -o wide
 
-# Desplegar StreamForge (infraestructura y Secrets existentes se reutilizan)
+# Inicializar el esquema en cada base existente. El Job se recrea en cada ejecución;
+# el SQL usa DDL/semillas no destructivas y los PVC no se modifican.
+init-db: init-db-dev init-db-pro
+
+init-db-dev:
+	kubectl --context k3d-dev get secret streamforge-secrets -n dev -o name >/dev/null
+	kubectl --context k3d-dev get configmap streamforge-config -n dev -o name >/dev/null
+	@if kubectl --context k3d-dev get deployment streamforge -n dev -o name >/dev/null 2>&1; then \
+		kubectl --context k3d-dev scale deployment/streamforge --replicas=0 -n dev; \
+		kubectl --context k3d-dev rollout status deployment/streamforge -n dev --timeout=2m || exit 1; \
+	fi
+	kubectl --context k3d-dev create configmap streamforge-schema -n dev --from-file=init.sql=db/init.sql --dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
+	kubectl --context k3d-dev delete job streamforge-schema -n dev --ignore-not-found=true
+	kubectl --context k3d-dev apply -f k8s/dev/init-schema.yaml
+	kubectl --context k3d-dev wait --for=condition=complete job/streamforge-schema -n dev --timeout=15m || { kubectl --context k3d-dev describe job/streamforge-schema -n dev; kubectl --context k3d-dev logs job/streamforge-schema -n dev --all-containers=true; exit 1; }
+	kubectl --context k3d-dev logs job/streamforge-schema -n dev
+	@if kubectl --context k3d-dev get deployment streamforge -n dev -o name >/dev/null 2>&1; then \
+		k3d image import $(IMAGE) -c dev; \
+		kubectl --context k3d-dev apply -f k8s/dev/app.yaml; \
+		kubectl --context k3d-dev rollout status deployment/streamforge -n dev --timeout=3m || exit 1; \
+	fi
+
+init-db-pro:
+	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
+	kubectl --context k3d-pro get configmap streamforge-config -n pro -o name >/dev/null
+	@if kubectl --context k3d-pro get deployment streamforge -n pro -o name >/dev/null 2>&1; then \
+		kubectl --context k3d-pro scale deployment/streamforge --replicas=0 -n pro; \
+		kubectl --context k3d-pro rollout status deployment/streamforge -n pro --timeout=2m || exit 1; \
+	fi
+	kubectl --context k3d-pro create configmap streamforge-schema -n pro --from-file=init.sql=db/init.sql --dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
+	kubectl --context k3d-pro delete job streamforge-schema -n pro --ignore-not-found=true
+	kubectl --context k3d-pro apply -f k8s/pro/init-schema.yaml
+	kubectl --context k3d-pro wait --for=condition=complete job/streamforge-schema -n pro --timeout=15m || { kubectl --context k3d-pro describe job/streamforge-schema -n pro; kubectl --context k3d-pro logs job/streamforge-schema -n pro --all-containers=true; exit 1; }
+	kubectl --context k3d-pro logs job/streamforge-schema -n pro
+	@if kubectl --context k3d-pro get deployment streamforge -n pro -o name >/dev/null 2>&1; then \
+		k3d image import $(IMAGE) -c pro; \
+		kubectl --context k3d-pro apply -f k8s/pro/app.yaml; \
+		kubectl --context k3d-pro rollout status deployment/streamforge -n pro --timeout=3m || exit 1; \
+	fi
+
+# Desplegar StreamForge solo después de inicializar/verificar el esquema.
+# Si ya está desplegada, se retira temporalmente del Service mientras corre el Job.
 deploy-app: deploy-app-dev deploy-app-pro
 
 deploy-app-dev: build-app
 	kubectl --context k3d-dev get secret streamforge-secrets -n dev -o name >/dev/null
 	kubectl --context k3d-dev get configmap streamforge-config -n dev -o name >/dev/null
+	$(MAKE) init-db-dev
 	k3d image import $(IMAGE) -c dev
 	kubectl --context k3d-dev apply -f k8s/dev/app.yaml
 
 deploy-app-pro: build-app
 	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
 	kubectl --context k3d-pro get configmap streamforge-config -n pro -o name >/dev/null
+	$(MAKE) init-db-pro
 	k3d image import $(IMAGE) -c pro
 	kubectl --context k3d-pro apply -f k8s/pro/app.yaml
 
@@ -166,17 +250,19 @@ deploy-app-pro: build-app
 validate-app: validate-app-dev validate-app-pro
 
 validate-app-dev:
+	kubectl --context k3d-dev wait --for=condition=complete job/streamforge-schema -n dev --timeout=15m
 	kubectl --context k3d-dev rollout status deployment/streamforge -n dev --timeout=3m || { kubectl --context k3d-dev get pods,services,endpoints -n dev -o wide; kubectl --context k3d-dev get events -n dev --sort-by=.lastTimestamp | tail -n 20; exit 1; }
 	kubectl --context k3d-dev get deployment/streamforge service/streamforge endpoints/streamforge -n dev -o wide
-	@for pod in $$(kubectl --context k3d-dev get pods -n dev -l app=streamforge -o jsonpath='{.items[*].metadata.name}'); do \
+	@for pod in $$(kubectl --context k3d-dev get pods -n dev -l app=streamforge -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{" "}{end}'); do \
 		echo "Validando $$pod"; \
 		kubectl --context k3d-dev exec -n dev "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(process.env.REDIS_HOST){console.error("REDIS_HOST must be unset in DEV");process.exitCode=1}else console.log("Redis disabled in DEV")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
 	done
 
 validate-app-pro:
+	kubectl --context k3d-pro wait --for=condition=complete job/streamforge-schema -n pro --timeout=15m
 	kubectl --context k3d-pro rollout status deployment/streamforge -n pro --timeout=3m || { kubectl --context k3d-pro get pods,services,endpoints -n pro -o wide; kubectl --context k3d-pro get events -n pro --sort-by=.lastTimestamp | tail -n 20; exit 1; }
 	kubectl --context k3d-pro get deployment/streamforge service/streamforge endpoints/streamforge -n pro -o wide
-	@for pod in $$(kubectl --context k3d-pro get pods -n pro -l app=streamforge -o jsonpath='{.items[*].metadata.name}'); do \
+	@for pod in $$(kubectl --context k3d-pro get pods -n pro -l app=streamforge -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{" "}{end}'); do \
 		echo "Validando $$pod"; \
 		kubectl --context k3d-pro exec -n pro "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(!process.env.REDIS_HOST||!process.env.REDIS_PORT){console.error("Redis env missing in PRO");process.exitCode=1}else console.log("Redis env configured")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
 	done
