@@ -16,7 +16,7 @@ STORAGE_DOCKERFILE := storage/Dockerfile
 INGRESS_PROXY_NAME := streamforge-ingress-proxy
 INGRESS_PROXY_IMAGE := nginx:alpine
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro deploy-ingress deploy-ingress-dev deploy-ingress-pro start-ingress-proxy validate-ingress validate-app validate-app-dev validate-app-pro silo-dev silo-pro
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro deploy-ingress deploy-ingress-dev deploy-ingress-pro start-ingress-proxy validate-ingress validate-app validate-app-dev validate-app-pro silo-dev silo-pro test
 
 help:
 	@echo "Comandos disponibles:"
@@ -307,6 +307,11 @@ validate-app-pro:
 		echo "Validando $$pod"; \
 		kubectl --context k3d-pro exec -n pro "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(!process.env.REDIS_HOST||!process.env.REDIS_PORT){console.error("Redis env missing in PRO");process.exitCode=1}else console.log("Redis env configured")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
 	done
+
+test:
+	node --test tests/kubernetes-dependencies.test.js
+	$(MAKE) validate-app
+	$(MAKE) validate-ingress
 
 # Abrir la consola web de Silo en DEV/PRO; port-forward permanece en primer plano.
 silo-dev:
