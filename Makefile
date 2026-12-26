@@ -13,7 +13,10 @@ STORAGE_VERSION := 1.0
 STORAGE_IMAGE := $(STORAGE_NAME):$(STORAGE_VERSION)
 STORAGE_DOCKERFILE := storage/Dockerfile
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro validate-app validate-app-dev validate-app-pro
+INGRESS_PROXY_NAME := streamforge-ingress-proxy
+INGRESS_PROXY_IMAGE := nginx:alpine
+
+.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro deploy-ingress deploy-ingress-dev deploy-ingress-pro start-ingress-proxy validate-ingress validate-app validate-app-dev validate-app-pro silo-dev silo-pro
 
 help:
 	@echo "Comandos disponibles:"
@@ -32,6 +35,8 @@ help:
 	@echo "  make deploy-infra   Desplegar infraestructura y cargar media en DEV y PRO"
 	@echo "  make upload-media   Volver a cargar media en Silo DEV y PRO"
 	@echo "  make deploy-app     Construir, importar y desplegar StreamForge en DEV y PRO"
+	@echo "  make deploy-ingress Publicar DEV y PRO en app.dev.localhost y app.pro.localhost"
+	@echo "  make validate-ingress Comprobar acceso HTTP a ambas aplicaciones"
 	@echo "  make init-db        Inicializar/verificar el esquema MySQL en DEV y PRO"
 	@echo "  make validate-app   Validar rollouts, endpoints, probes y dependencias de StreamForge"
 	@echo "  make clean          Eliminar imágenes Docker locales"
@@ -246,6 +251,42 @@ deploy-app-pro: build-app
 	k3d image import $(IMAGE) -c pro
 	kubectl --context k3d-pro apply -f k8s/pro/app.yaml
 
+# Publicar DEV y PRO mediante sus controladores Traefik existentes.
+deploy-ingress: deploy-ingress-dev deploy-ingress-pro start-ingress-proxy
+
+deploy-ingress-dev:
+	kubectl --context k3d-dev apply -f k8s/dev/ingress.yaml
+
+deploy-ingress-pro:
+	kubectl --context k3d-pro apply -f k8s/pro/ingress.yaml
+
+# Un único puerto 80 del host enruta por dominio a los puertos publicados por k3d.
+start-ingress-proxy:
+	@if docker container inspect $(INGRESS_PROXY_NAME) >/dev/null 2>&1; then \
+		if [ "$$(docker inspect -f '{{.State.Running}}' $(INGRESS_PROXY_NAME))" = "true" ]; then \
+			docker exec $(INGRESS_PROXY_NAME) nginx -t && docker exec $(INGRESS_PROXY_NAME) nginx -s reload; \
+		else \
+			docker start $(INGRESS_PROXY_NAME) >/dev/null && docker exec $(INGRESS_PROXY_NAME) nginx -t; \
+		fi; \
+	else \
+		docker run -d --name $(INGRESS_PROXY_NAME) --restart unless-stopped \
+			-p 80:80 --add-host=host.docker.internal:host-gateway \
+			-v "$(CURDIR)/k8s/ingress-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
+			$(INGRESS_PROXY_IMAGE); \
+	fi
+
+validate-ingress:
+	kubectl --context k3d-dev get ingress streamforge -n dev
+	kubectl --context k3d-pro get ingress streamforge -n pro
+	curl --retry 10 --retry-connrefused --retry-delay 2 --retry-max-time 30 --fail --silent --show-error -o /dev/null http://app.dev.localhost/
+	curl --retry 10 --retry-connrefused --retry-delay 2 --retry-max-time 30 --fail --silent --show-error -o /dev/null http://app.pro.localhost/
+	@dev_response=$$(curl --retry 10 --retry-connrefused --retry-delay 2 --retry-max-time 30 --fail --silent --show-error http://app.dev.localhost/health) || exit 1; \
+		echo "DEV: $$dev_response"; \
+		printf '%s' "$$dev_response" | grep -q '"cache":"disabled"' || { echo "ERROR: app.dev.localhost no parece llegar a DEV"; exit 1; }; \
+		pro_response=$$(curl --retry 10 --retry-connrefused --retry-delay 2 --retry-max-time 30 --fail --silent --show-error http://app.pro.localhost/health) || exit 1; \
+		echo "PRO: $$pro_response"; \
+		printf '%s' "$$pro_response" | grep -q '"cache":"connected"' || { echo "ERROR: app.pro.localhost no parece llegar a PRO"; exit 1; }
+
 # Validar el rollout y probar endpoints/dependencias desde cada réplica
 validate-app: validate-app-dev validate-app-pro
 
@@ -266,3 +307,10 @@ validate-app-pro:
 		echo "Validando $$pod"; \
 		kubectl --context k3d-pro exec -n pro "$$pod" -- node -e '(async()=>{for(const path of ["/live","/ready","/health"]){const r=await fetch("http://127.0.0.1:3000"+path);console.log(path,r.status);if(!r.ok)process.exitCode=1}const r=await fetch(process.env.MINIO_ENDPOINT+"/minio/health/ready");console.log("silo",r.status);if(!r.ok)process.exitCode=1;if(!process.env.REDIS_HOST||!process.env.REDIS_PORT){console.error("Redis env missing in PRO");process.exitCode=1}else console.log("Redis env configured")})().catch(e=>{console.error(e.message);process.exit(1)})' || exit 1; \
 	done
+
+# Abrir la consola web de Silo en DEV/PRO; port-forward permanece en primer plano.
+silo-dev:
+	kubectl --context k3d-dev port-forward -n dev service/silo 9001:9001
+
+silo-pro:
+	kubectl --context k3d-pro port-forward -n pro service/silo 9001:9001
