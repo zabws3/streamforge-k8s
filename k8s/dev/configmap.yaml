@@ -9,4 +9,4 @@ data:
   MYSQL_DATABASE: streamforge
   MINIO_ENDPOINT: http://silo:9000
   COOKIE_SECURE: "false"
-  SEED_DEMO_USERS: "false"
+  SEED_DEMO_USERS: "true"

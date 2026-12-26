@@ -16,6 +16,8 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 export MC_CONFIG_DIR=/tmp/.mc
+
+# Esperar a que Silo esté disponible
 until /usr/bin/curl -fsS -o /dev/null \
   http://127.0.0.1:9000/minio/health/ready; do
   if ! kill -0 "$silo_pid" 2>/dev/null; then
@@ -24,41 +26,59 @@ until /usr/bin/curl -fsS -o /dev/null \
   sleep 1
 done
 
+# Configurar conexión con Silo
 /usr/bin/mc alias set streamforge http://127.0.0.1:9000 \
   "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null
+
+# Crear buckets
 /usr/bin/mc mb --ignore-existing \
   streamforge/streamforge-manifests \
   streamforge/streamforge-chunks
 
+# Activar versionado
 for bucket in streamforge-manifests streamforge-chunks; do
   /usr/bin/mc version enable "streamforge/$bucket"
 done
 
-if [ ! -d /media ]; then
-  echo "Media directory /media is not mounted." >&2
+# Directorio del vídeo dentro del contenedor
+VIDEO_DIR="/media/video"
+
+if [ ! -d "$VIDEO_DIR" ]; then
+  echo "ERROR: No existe $VIDEO_DIR" >&2
   exit 1
 fi
 
+echo "Contenido de $VIDEO_DIR:"
+ls -lah "$VIDEO_DIR"
+
+# Subir archivos conservando la estructura
 upload_extension() (
   for item in "$1"/*; do
     [ -e "$item" ] || continue
 
     if [ -d "$item" ]; then
       upload_extension "$item" "$2" "$3"
+
     elif [ "${item##*.}" = "$3" ]; then
       relative_path=${item#/media/}
       target="streamforge/$2/$relative_path"
 
       if ! /usr/bin/mc stat "$target" >/dev/null 2>&1; then
+        echo "Uploading: $item -> $target"
         /usr/bin/mc cp "$item" "$target"
       else
-        printf 'Keeping existing object: %s\n' "$target"
+        echo "Keeping existing object: $target"
       fi
     fi
   done
 )
 
-upload_extension /media streamforge-manifests mpd
-upload_extension /media streamforge-chunks m4s
+echo "Uploading MPD files..."
+upload_extension "$VIDEO_DIR" streamforge-manifests mpd
+
+echo "Uploading M4S files..."
+upload_extension "$VIDEO_DIR" streamforge-chunks m4s
+
+echo "Video initialization completed."
 
 wait "$silo_pid"
