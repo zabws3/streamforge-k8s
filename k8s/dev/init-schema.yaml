@@ -1,0 +1,89 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: streamforge-schema
+  namespace: dev
+  labels:
+    app: streamforge-schema
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app: streamforge-schema
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: initialize-schema
+          image: mysql:8.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -ec
+            - |
+              ready=0
+              for attempt in $(seq 1 240); do
+                if mysqladmin ping --silent -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER"; then
+                  ready=1
+                  break
+                fi
+                sleep 2
+              done
+              if [ "$ready" -ne 1 ]; then
+                echo "MySQL did not become available before timeout"
+                exit 1
+              fi
+
+              mysql -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" < /schema/init.sql
+
+              tables=$(mysql -N -B -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" -e \
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('services','users','categories','videos','view_history')")
+              columns=$(mysql -N -B -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" -e \
+                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND (table_name, column_name) IN (('services','id'),('services','name'),('services','status'),('users','user_id'),('users','username'),('users','email'),('users','password_hash'),('users','role'),('categories','category_id'),('categories','name'),('categories','description'),('videos','video_id'),('videos','title'),('videos','description'),('videos','duration_seconds'),('videos','thumbnail_url'),('videos','mpd_path'),('videos','category_id'),('videos','upload_date'),('view_history','history_id'),('view_history','user_id'),('view_history','video_id'),('view_history','watch_position_seconds'),('view_history','last_watched'),('view_history','completed'))")
+              indexes=$(mysql -N -B -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" -e \
+                "SELECT COUNT(DISTINCT CONCAT(table_name, CHAR(58), index_name)) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name IN ('services','users','categories','videos','view_history')")
+              foreign_keys=$(mysql -N -B -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" -e \
+                "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema = DATABASE() AND table_name IN ('services','users','categories','videos','view_history') AND constraint_type = 'FOREIGN KEY'")
+              checks=$(mysql -N -B -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u"$MYSQL_USER" "$MYSQL_DATABASE" -e \
+                "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema = DATABASE() AND table_name IN ('services','users','categories','videos','view_history') AND constraint_type = 'CHECK'")
+              if [ "$tables" != 5 ] || [ "$columns" != 25 ] || [ "$indexes" != 15 ] || [ "$foreign_keys" != 3 ] || [ "$checks" != 2 ]; then
+                echo "Schema compatibility check failed (expected 5 tables, 25 columns, 15 indexes, 3 foreign keys and 2 checks)"
+                exit 1
+              fi
+              echo "Schema initialization and compatibility check completed"
+          env:
+            - name: MYSQL_HOST
+              value: mysql
+            - name: MYSQL_PORT
+              value: "3306"
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: streamforge-config
+                  key: MYSQL_DATABASE
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: streamforge-secrets
+                  key: MYSQL_USER
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: streamforge-secrets
+                  key: MYSQL_PASSWORD
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+      volumes:
+        - name: schema
+          configMap:
+            name: streamforge-schema
