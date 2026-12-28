@@ -1,0 +1,7 @@
+environment: pro
+
+alertmanager:
+  enabled: true
+  secretName: streamforge-telegram
+  botTokenKey: telegram_bot_token
+  chatIdKey: telegram_chat_id

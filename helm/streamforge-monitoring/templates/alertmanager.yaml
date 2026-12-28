@@ -1,0 +1,118 @@
+{{- if .Values.alertmanager.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-alertmanager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+data:
+  entrypoint.sh: |
+    {{- .Files.Get "files/alertmanager-entrypoint.sh" | nindent 4 }}
+  alertmanager.yml.template: |
+    {{- .Files.Get "files/alertmanager.yml.template" | nindent 4 }}
+  streamforge.tmpl: |
+    {{- .Files.Get "files/alertmanager.tmpl" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-alertmanager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+    app.kubernetes.io/component: alertmanager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: alertmanager
+    spec:
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        runAsNonRoot: true
+      containers:
+        - name: alertmanager
+          image: {{ .Values.images.alertmanager | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - /etc/alertmanager/entrypoint.sh
+          env:
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.alertmanager.secretName }}
+                  key: {{ .Values.alertmanager.botTokenKey }}
+            - name: TELEGRAM_CHAT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.alertmanager.secretName }}
+                  key: {{ .Values.alertmanager.chatIdKey }}
+          ports:
+            - name: http
+              containerPort: 9093
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+              readOnly: true
+            - name: runtime
+              mountPath: /run
+            - name: data
+              mountPath: /alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "streamforge-monitoring.name" . }}-alertmanager
+        - name: runtime
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "streamforge-monitoring.name" . }}-alertmanager
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-alertmanager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http
+{{- end }}

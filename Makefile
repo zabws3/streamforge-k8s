@@ -16,13 +16,15 @@ STORAGE_DOCKERFILE := storage/Dockerfile
 INGRESS_PROXY_NAME := streamforge-ingress-proxy
 INGRESS_PROXY_IMAGE := nginx:alpine
 
-.PHONY: help build build-app build-storage clean import-dev import-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro deploy-ingress deploy-ingress-dev deploy-ingress-pro start-ingress-proxy validate-ingress validate-app validate-app-dev validate-app-pro silo-dev silo-pro test
+.PHONY: help build build-app build-storage clean import-dev import-pro import-silo-dev import-silo-pro create-dev create-pro create-clusters delete-dev delete-pro delete-clusters setup deploy-infra deploy-infra-dev deploy-infra-pro deploy-silo-dev deploy-silo-pro upload-media upload-media-dev upload-media-pro upload-media-env validate-infra validate-infra-dev validate-infra-pro init-db-dev init-db-pro init-db deploy-app deploy-app-dev deploy-app-pro deploy-ingress deploy-ingress-dev deploy-ingress-pro start-ingress-proxy validate-ingress validate-app validate-app-dev validate-app-pro silo-dev silo-pro test validate-monitoring-chart deploy-monitoring deploy-monitoring-dev deploy-monitoring-pro sync-monitoring-grafana-secret-dev sync-monitoring-grafana-secret-pro sync-monitoring-telegram-secret-pro
 
 help:
 	@echo "Comandos disponibles:"
 	@echo "  make build          Construir imágenes de App y Silo"
 	@echo "  make build-app      Construir imagen de StreamForge"
 	@echo "  make build-storage  Construir imagen de Silo"
+	@echo "  make deploy-silo-dev Importar/desplegar Silo y subir vídeos en DEV"
+	@echo "  make deploy-silo-pro Importar/desplegar Silo y subir vídeos en PRO"
 	@echo "  make import-dev     Importar imágenes al cluster DEV"
 	@echo "  make import-pro     Importar imágenes al cluster PRO"
 	@echo "  make create-dev     Crear cluster DEV"
@@ -39,6 +41,13 @@ help:
 	@echo "  make validate-ingress Comprobar acceso HTTP a ambas aplicaciones"
 	@echo "  make init-db        Inicializar/verificar el esquema MySQL en DEV y PRO"
 	@echo "  make validate-app   Validar rollouts, endpoints, probes y dependencias de StreamForge"
+	@echo "  make validate-monitoring-chart Validar el Helm Chart de monitorización"
+	@echo "  make deploy-monitoring Desplegar monitorización en DEV y PRO con Helm"
+	@echo "  make deploy-monitoring-dev Desplegar monitorización en DEV"
+	@echo "  make sync-monitoring-grafana-secret-dev Crear/actualizar credenciales Grafana en DEV"
+	@echo "  make sync-monitoring-grafana-secret-pro Crear/actualizar credenciales Grafana en PRO"
+	@echo "  make sync-monitoring-telegram-secret-pro Sincronizar el Secret Telegram de PRO desde archivo local"
+	@echo "  make deploy-monitoring-pro Desplegar monitorización en PRO con Helm"
 	@echo "  make clean          Eliminar imágenes Docker locales"
 
 # Construir ambas imágenes
@@ -59,6 +68,12 @@ import-dev:
 # Importar imágenes en Kubernetes PRO
 import-pro:
 	k3d image import $(IMAGE) $(STORAGE_IMAGE) -c pro
+
+import-silo-dev:
+	k3d image import $(STORAGE_IMAGE) -c dev
+
+import-silo-pro:
+	k3d image import $(STORAGE_IMAGE) -c pro
 
 # Eliminar imágenes locales
 clean:
@@ -104,16 +119,26 @@ setup: create-clusters
 
 	@echo "Creando Secret DEV..."
 	@test -f k8s/dev/secrets.env || (echo "ERROR: falta k8s/dev/secrets.env" && exit 1)
+	@set -eu; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	chmod 600 "$$tmp"; \
+	awk -F= '$$1 != "grafana_admin_user" && $$1 != "grafana_admin_password" { print }' k8s/dev/secrets.env > "$$tmp"; \
 	kubectl --context k3d-dev create secret generic streamforge-secrets \
 		-n dev \
-		--from-env-file=k8s/dev/secrets.env \
+		--from-env-file="$$tmp" \
 		--dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
 
 	@echo "Creando Secret PRO..."
 	@test -f k8s/pro/secrets.env || (echo "ERROR: falta k8s/pro/secrets.env" && exit 1)
+	@set -eu; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	chmod 600 "$$tmp"; \
+	awk -F= '$$1 != "telegram_bot_token" && $$1 != "telegram_chat_id" && $$1 != "grafana_admin_user" && $$1 != "grafana_admin_password" { print }' k8s/pro/secrets.env > "$$tmp"; \
 	kubectl --context k3d-pro create secret generic streamforge-secrets \
 		-n pro \
-		--from-env-file=k8s/pro/secrets.env \
+		--from-env-file="$$tmp" \
 		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
 
 # Desplegar la infraestructura de ambos entornos
@@ -129,6 +154,19 @@ deploy-infra-dev: import-dev
 deploy-infra-pro: import-pro
 	kubectl --context k3d-pro get secret streamforge-secrets -n pro -o name >/dev/null
 	kubectl --context k3d-pro apply -f k8s/pro/configmap.yaml -f k8s/pro/mysql.yaml -f k8s/pro/silo.yaml -f k8s/pro/redis.yaml
+	kubectl --context k3d-pro rollout status deployment/silo -n pro --timeout=10m
+	$(MAKE) upload-media-pro
+
+# Desplegar Silo sin reaplicar los demás componentes de infraestructura.
+deploy-silo-dev: import-silo-dev
+	kubectl --context k3d-dev apply -f k8s/dev/silo.yaml
+	kubectl --context k3d-dev rollout restart deployment/silo -n dev
+	kubectl --context k3d-dev rollout status deployment/silo -n dev --timeout=10m
+	$(MAKE) upload-media-dev
+
+deploy-silo-pro: import-silo-pro
+	kubectl --context k3d-pro apply -f k8s/pro/silo.yaml
+	kubectl --context k3d-pro rollout restart deployment/silo -n pro
 	kubectl --context k3d-pro rollout status deployment/silo -n pro --timeout=10m
 	$(MAKE) upload-media-pro
 
@@ -148,8 +186,9 @@ upload-media-pro: upload-media-env
 
 upload-media-env:
 	@test -d media/video || (echo "ERROR: no existe media/video" && exit 1)
-	@POD=$$(kubectl --context $(CONTEXT) get pods -n $(NAMESPACE) -l app=silo -o jsonpath='{.items[0].metadata.name}'); \
-	 test -n "$$POD" || (echo "ERROR: no se encontró el Pod de Silo $(LABEL)" && exit 1); \
+	@set -eu; \
+	 POD=$$(kubectl --context $(CONTEXT) get pods -n $(NAMESPACE) -l app=silo -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].ready}{"\n"}{end}' | awk '$$2 == "Running" && $$3 == "true" { print $$1; exit }'); \
+	 test -n "$$POD" || { echo "ERROR: no hay un Pod de Silo $(LABEL) Running y Ready" >&2; exit 1; }; \
 	 echo "Subiendo archivos MPD/M4S desde media/video a Silo $(LABEL) ($$POD)..."; \
 	 mpd_count=$$(find media/video -type f -name '*.mpd' | wc -l); \
 	 m4s_count=$$(find media/video -type f -name '*.m4s' | wc -l); \
@@ -158,12 +197,12 @@ upload-media-env:
 	 find media/video -type f -name '*.mpd' | while IFS= read -r file; do \
 	   relative=$${file#media/video/}; \
 	   echo "Subiendo manifiesto: $$relative"; \
-	   kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-manifests/video/$$relative'" < "$$file" || exit 1; \
+	   cat "$$file" | kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-manifests/video/$$relative'" || exit 1; \
 	 done; \
 	 find media/video -type f -name '*.m4s' | while IFS= read -r file; do \
 	   relative=$${file#media/video/}; \
 	   echo "Subiendo segmento: $$relative"; \
-	   kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-chunks/video/$$relative'" < "$$file" || exit 1; \
+	   cat "$$file" | kubectl --context $(CONTEXT) exec -i -n $(NAMESPACE) "$$POD" -- sh -c "MC_CONFIG_DIR=/tmp/.mc mc pipe 'streamforge/streamforge-chunks/video/$$relative'" || exit 1; \
 	 done
 # Esperar a que los servicios de infraestructura estén preparados
 validate-infra: validate-infra-dev validate-infra-pro
@@ -319,3 +358,87 @@ silo-dev:
 
 silo-pro:
 	kubectl --context k3d-pro port-forward -n pro service/silo 9001:9001
+
+# Validar chart y manifiestos sin crear ni modificar recursos.
+validate-monitoring-chart:
+	helm lint helm/streamforge-monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml
+	helm lint helm/streamforge-monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml
+	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring --dry-run=server --kube-context k3d-dev -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml >/dev/null
+	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring --dry-run=server --kube-context k3d-pro -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml >/dev/null
+
+# Cada contexto mantiene su propia Release; PRO necesita las credenciales Telegram en un Secret previo.
+deploy-monitoring: deploy-monitoring-dev deploy-monitoring-pro
+
+deploy-monitoring-dev:
+	@if kubectl --context k3d-dev get nodes -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="DiskPressure")]}{.status}{"\n"}{end}{end}' | grep -q '^True$$'; then echo "ERROR: k3d-dev has DiskPressure; monitoring deployment stopped"; kubectl --context k3d-dev get nodes; exit 1; fi
+	$(MAKE) sync-monitoring-grafana-secret-dev
+	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-dev --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml
+
+deploy-monitoring-pro:
+	@if kubectl --context k3d-pro get nodes -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="DiskPressure")]}{.status}{"\n"}{end}{end}' | grep -q '^True$$'; then echo "ERROR: k3d-pro has DiskPressure; monitoring deployment stopped"; kubectl --context k3d-pro get nodes; exit 1; fi
+	$(MAKE) sync-monitoring-grafana-secret-pro
+	$(MAKE) sync-monitoring-telegram-secret-pro
+	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-pro --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml
+
+sync-monitoring-grafana-secret-dev:
+	@test -f k8s/dev/secrets.env || (echo "ERROR: falta k8s/dev/secrets.env" && exit 1)
+	@set -eu; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	chmod 600 "$$tmp"; \
+	awk -F= '\
+		$$1 == "grafana_admin_user" || $$1 == "grafana_admin_password" { \
+			value = substr($$0, index($$0, "=") + 1); \
+			if (value == "") bad = 1; \
+			count[$$1]++; \
+			print; \
+		} \
+		END { \
+			if (bad || count["grafana_admin_user"] != 1 || count["grafana_admin_password"] != 1) exit 1; \
+		}' k8s/dev/secrets.env > "$$tmp" || { echo "ERROR: Grafana keys missing, empty, or duplicated in k8s/dev/secrets.env" >&2; exit 1; }; \
+	kubectl --context k3d-dev create secret generic streamforge-grafana-admin \
+		-n monitoring \
+		--from-env-file="$$tmp" \
+		--dry-run=client -o yaml | kubectl --context k3d-dev apply -f -
+
+sync-monitoring-grafana-secret-pro:
+	@test -f k8s/pro/secrets.env || (echo "ERROR: falta k8s/pro/secrets.env" && exit 1)
+	@set -eu; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	chmod 600 "$$tmp"; \
+	awk -F= '\
+		$$1 == "grafana_admin_user" || $$1 == "grafana_admin_password" { \
+			value = substr($$0, index($$0, "=") + 1); \
+			if (value == "") bad = 1; \
+			count[$$1]++; \
+			print; \
+		} \
+		END { \
+			if (bad || count["grafana_admin_user"] != 1 || count["grafana_admin_password"] != 1) exit 1; \
+		}' k8s/pro/secrets.env > "$$tmp" || { echo "ERROR: Grafana keys missing, empty, or duplicated in k8s/pro/secrets.env" >&2; exit 1; }; \
+	kubectl --context k3d-pro create secret generic streamforge-grafana-admin \
+		-n monitoring \
+		--from-env-file="$$tmp" \
+		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -
+
+sync-monitoring-telegram-secret-pro:
+	@test -f k8s/pro/secrets.env || (echo "ERROR: falta k8s/pro/secrets.env" && exit 1)
+	@set -eu; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	chmod 600 "$$tmp"; \
+	awk -F= '\
+		$$1 == "telegram_bot_token" || $$1 == "telegram_chat_id" { \
+			value = substr($$0, index($$0, "=") + 1); \
+			if (value == "") bad = 1; \
+			count[$$1]++; \
+			print; \
+		} \
+		END { \
+			if (bad || count["telegram_bot_token"] != 1 || count["telegram_chat_id"] != 1) exit 1; \
+		}' k8s/pro/secrets.env > "$$tmp" || { echo "ERROR: Telegram keys missing, empty, or duplicated in k8s/pro/secrets.env" >&2; exit 1; }; \
+	kubectl --context k3d-pro create secret generic streamforge-telegram \
+		-n monitoring \
+		--from-env-file="$$tmp" \
+		--dry-run=client -o yaml | kubectl --context k3d-pro apply -f -

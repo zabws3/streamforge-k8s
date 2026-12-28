@@ -1,0 +1,41 @@
+environment: ""
+
+images:
+  prometheus: prom/prometheus:latest
+  grafana: grafana/grafana:latest
+  loki: grafana/loki:latest
+  alloy: grafana/alloy:latest
+  alertmanager: prom/alertmanager:latest
+
+storageClassName: local-path
+
+storage:
+  prometheus: 2Gi
+  grafana: 1Gi
+  loki: 2Gi
+  alloy: 1Gi
+  alertmanager: 1Gi
+
+prometheus:
+  scrapeInterval: 15s
+  evaluationInterval: 15s
+  retention: 15d
+  cpuWarning: 80
+  cpuCritical: 95
+  memoryWarning: 85
+  memoryCritical: 95
+  minioMetrics:
+    enabled: true
+    service: silo
+    port: 9000
+
+grafana:
+  adminSecretName: streamforge-grafana-admin
+  adminUserSecretKey: grafana_admin_user
+  adminPasswordSecretKey: grafana_admin_password
+
+alertmanager:
+  enabled: false
+  secretName: streamforge-telegram
+  botTokenKey: telegram_bot_token
+  chatIdKey: telegram_chat_id

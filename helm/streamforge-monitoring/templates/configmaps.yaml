@@ -1,0 +1,322 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-prometheus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: {{ .Values.prometheus.scrapeInterval }}
+      evaluation_interval: {{ .Values.prometheus.evaluationInterval }}
+    rule_files:
+      - /etc/prometheus/alert.rules.yml
+    {{- if .Values.alertmanager.enabled }}
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets:
+                - {{ include "streamforge-monitoring.name" . }}-alertmanager:9093
+    {{- end }}
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+      - job_name: kubernetes-cadvisor
+        scheme: https
+        kubernetes_sd_configs:
+          - role: node
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          server_name: kubernetes.default.svc
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+      {{- if .Values.prometheus.minioMetrics.enabled }}
+      - job_name: minio-job-bucket
+        metrics_path: /minio/v2/metrics/bucket
+        static_configs:
+          - targets:
+              - {{ .Values.prometheus.minioMetrics.service }}.{{ .Values.environment }}.svc.cluster.local:{{ .Values.prometheus.minioMetrics.port }}
+      {{- end }}
+      {{- if .Values.alertmanager.enabled }}
+      - job_name: alertmanager
+        static_configs:
+          - targets:
+              - {{ include "streamforge-monitoring.name" . }}-alertmanager:9093
+      {{- end }}
+  alert.rules.yml: |
+    groups:
+      - name: streamforge-availability
+        rules:
+          - alert: PrometheusTargetDown
+            expr: up{job="kubernetes-cadvisor"} == 0 or absent(up{job="kubernetes-cadvisor"})
+            for: 2m
+            labels:
+              severity: critical
+              service: kubernetes-cadvisor
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "Kubernetes cAdvisor metrics target is down"
+              description: "Prometheus cannot scrape the kubelet cAdvisor endpoint."
+              action: "Check Prometheus RBAC and kubelet access."
+          - alert: StreamForgePodsMissing
+            expr: absent(container_cpu_usage_seconds_total{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*",cpu="total"})
+            for: 3m
+            labels:
+              severity: critical
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pods have no cAdvisor metrics"
+              description: "No StreamForge container CPU series has been scraped for this environment."
+              action: "Check the StreamForge Deployment and cAdvisor scrape target."
+          {{- if .Values.prometheus.minioMetrics.enabled }}
+          - alert: MinIODown
+            expr: up{job="minio-job-bucket"} == 0
+            for: 2m
+            labels:
+              severity: critical
+              service: minio
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "MinIO/Silo metrics endpoint is unavailable"
+              description: "Prometheus cannot scrape the bucket metrics endpoint exposed by Silo."
+              action: "Check the Silo Service and its metrics endpoint."
+          {{- end }}
+          - alert: StreamForgeHighCPU
+            expr: |
+              (
+                sum by (namespace, pod, container) (
+                  rate(container_cpu_usage_seconds_total{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*",cpu="total"}[5m])
+                )
+                /
+                sum by (namespace, pod, container) (
+                  container_spec_cpu_quota{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"} /
+                  container_spec_cpu_period{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+              ) * 100 > {{ .Values.prometheus.cpuWarning }}
+            for: 10m
+            labels:
+              severity: warning
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pod {{ "{{ $labels.pod }}" }} has high CPU usage"
+              description: "CPU usage exceeds {{ .Values.prometheus.cpuWarning }}% of the Pod container limit for 10 minutes."
+              value: '{{ "{{ printf \"%.1f%%\" $value }}" }}'
+              action: "Inspect the StreamForge Pod workload and logs."
+          - alert: StreamForgeCriticalCPU
+            expr: |
+              (
+                sum by (namespace, pod, container) (
+                  rate(container_cpu_usage_seconds_total{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*",cpu="total"}[5m])
+                )
+                /
+                sum by (namespace, pod, container) (
+                  container_spec_cpu_quota{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"} /
+                  container_spec_cpu_period{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+              ) * 100 > {{ .Values.prometheus.cpuCritical }}
+            for: 5m
+            labels:
+              severity: critical
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pod {{ "{{ $labels.pod }}" }} has critical CPU usage"
+              description: "CPU usage exceeds {{ .Values.prometheus.cpuCritical }}% of the Pod container limit for 5 minutes."
+              value: '{{ "{{ printf \"%.1f%%\" $value }}" }}'
+              action: "Investigate the StreamForge Pod immediately."
+          - alert: StreamForgeHighMemory
+            expr: |
+              (
+                max by (namespace, pod, container) (
+                  container_memory_working_set_bytes{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+                /
+                max by (namespace, pod, container) (
+                  container_spec_memory_limit_bytes{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+              ) * 100 > {{ .Values.prometheus.memoryWarning }}
+            for: 10m
+            labels:
+              severity: warning
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pod {{ "{{ $labels.pod }}" }} has high memory usage"
+              description: "Memory usage exceeds {{ .Values.prometheus.memoryWarning }}% of the container limit for 10 minutes."
+              value: '{{ "{{ printf \"%.1f%%\" $value }}" }}'
+              action: "Inspect the StreamForge Pod memory use."
+          - alert: StreamForgeCriticalMemory
+            expr: |
+              (
+                max by (namespace, pod, container) (
+                  container_memory_working_set_bytes{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+                /
+                max by (namespace, pod, container) (
+                  container_spec_memory_limit_bytes{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*"}
+                )
+              ) * 100 > {{ .Values.prometheus.memoryCritical }}
+            for: 5m
+            labels:
+              severity: critical
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pod {{ "{{ $labels.pod }}" }} has critical memory usage"
+              description: "Memory usage exceeds {{ .Values.prometheus.memoryCritical }}% of the container limit for 5 minutes."
+              value: '{{ "{{ printf \"%.1f%%\" $value }}" }}'
+              action: "Investigate memory pressure immediately."
+          {{- if .Values.alertmanager.enabled }}
+          - alert: AlertmanagerDown
+            expr: up{job="alertmanager"} == 0
+            for: 2m
+            labels:
+              severity: critical
+              service: alertmanager
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "Alertmanager is down"
+              description: "Prometheus cannot reach Alertmanager; Telegram notifications cannot be delivered."
+              action: "Check Alertmanager and the Telegram Secret."
+          {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-grafana
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: PBFA97CFB590B2093
+        type: prometheus
+        access: proxy
+        url: http://{{ include "streamforge-monitoring.name" . }}-prometheus:9090
+        isDefault: true
+      - name: Loki
+        uid: P8E80F9AEF21F6940
+        type: loki
+        access: proxy
+        url: http://{{ include "streamforge-monitoring.name" . }}-loki:3100
+        isDefault: false
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: StreamForge
+        orgId: 1
+        folder: StreamForge
+        type: file
+        disableDeletion: false
+        editable: false
+        updateIntervalSeconds: 10
+        options:
+          path: /etc/grafana/dashboards
+  dashboard.json: |
+    {{ .Files.Get "files/streamforge-infrastructure.json" | replace "__ENVIRONMENT__" .Values.environment | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-loki
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+data:
+  local-config.yaml: |
+    auth_enabled: false
+    server:
+      http_listen_port: 3100
+    common:
+      path_prefix: /loki
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+    schema_config:
+      configs:
+        - from: 2024-01-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+    limits_config:
+      allow_structured_metadata: true
+      reject_old_samples_max_age: 72h
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "streamforge-monitoring.name" . }}-alloy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" . | nindent 4 }}
+data:
+  config.alloy: |
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = ["{{ .Values.environment }}"]
+      }
+    }
+
+    discovery.relabel "environment_pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        regex         = "{{ .Values.environment }}"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "environment"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+    }
+
+    loki.source.kubernetes "pods" {
+      targets    = discovery.relabel.environment_pods.output
+      forward_to = [loki.write.default.receiver]
+    }
+
+    loki.write "default" {
+      endpoint {
+        url = "http://{{ include "streamforge-monitoring.name" . }}-loki:3100/loki/api/v1/push"
+      }
+    }

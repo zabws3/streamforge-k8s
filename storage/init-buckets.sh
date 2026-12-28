@@ -40,16 +40,9 @@ for bucket in streamforge-manifests streamforge-chunks; do
   /usr/bin/mc version enable "streamforge/$bucket"
 done
 
-# Directorio del vídeo dentro del contenedor
+# /media es el PVC de Kubernetes; la carpeta media/video del repositorio
+# permanece en el host y se carga con make upload-media-dev/pro.
 VIDEO_DIR="/media/video"
-
-if [ ! -d "$VIDEO_DIR" ]; then
-  echo "ERROR: No existe $VIDEO_DIR" >&2
-  exit 1
-fi
-
-echo "Contenido de $VIDEO_DIR:"
-ls -lah "$VIDEO_DIR"
 
 # Subir archivos conservando la estructura
 upload_extension() (
@@ -73,11 +66,19 @@ upload_extension() (
   done
 )
 
-echo "Uploading MPD files..."
-upload_extension "$VIDEO_DIR" streamforge-manifests mpd
+if [ -d "$VIDEO_DIR" ]; then
+  echo "Contenido de $VIDEO_DIR:"
+  ls -lah "$VIDEO_DIR"
 
-echo "Uploading M4S files..."
-upload_extension "$VIDEO_DIR" streamforge-chunks m4s
+  echo "Uploading MPD files..."
+  upload_extension "$VIDEO_DIR" streamforge-manifests mpd
+
+  echo "Uploading M4S files..."
+  upload_extension "$VIDEO_DIR" streamforge-chunks m4s
+else
+  echo "INFO: No existe $VIDEO_DIR en el PVC; se omite la carga inicial."
+  echo "Los vídeos del host se cargan con make upload-media-dev/pro."
+fi
 
 echo "Video initialization completed."
 

@@ -1,0 +1,22 @@
+{{- $name := include "streamforge-monitoring.name" . -}}
+{{- range $component, $size := .Values.storage }}
+{{- if or (ne $component "alertmanager") $.Values.alertmanager.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "streamforge-monitoring.labels" $ | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $.Values.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $size }}
+---
+{{- end }}
+{{- end }}
