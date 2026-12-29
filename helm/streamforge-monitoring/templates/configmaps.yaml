@@ -23,6 +23,10 @@ data:
       - job_name: prometheus
         static_configs:
           - targets: ["localhost:9090"]
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets:
+              - {{ include "streamforge-monitoring.name" . }}-kube-state-metrics:8080
       - job_name: kubernetes-cadvisor
         scheme: https
         kubernetes_sd_configs:
@@ -67,6 +71,17 @@ data:
               summary: "Kubernetes cAdvisor metrics target is down"
               description: "Prometheus cannot scrape the kubelet cAdvisor endpoint."
               action: "Check Prometheus RBAC and kubelet access."
+          - alert: KubeStateMetricsDown
+            expr: up{job="kube-state-metrics"} == 0 or absent(up{job="kube-state-metrics"})
+            for: 2m
+            labels:
+              severity: critical
+              service: kube-state-metrics
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "kube-state-metrics is unavailable"
+              description: "Prometheus cannot scrape Kubernetes Pod status metrics."
+              action: "Check the kube-state-metrics Pod, Service, and namespace-scoped RBAC."
           - alert: StreamForgePodsMissing
             expr: absent(container_cpu_usage_seconds_total{namespace="{{ .Values.environment }}",container="streamforge",pod=~"streamforge-.*",cpu="total"})
             for: 3m
@@ -78,6 +93,20 @@ data:
               summary: "StreamForge Pods have no cAdvisor metrics"
               description: "No StreamForge container CPU series has been scraped for this environment."
               action: "Check the StreamForge Deployment and cAdvisor scrape target."
+          - alert: StreamForgePodNotRunning
+            expr: |
+              (kube_pod_status_phase{namespace="{{ .Values.environment }}",pod=~"streamforge-.*",phase!="Running"} == 1)
+              and on (namespace, pod)
+              kube_pod_info{namespace="{{ .Values.environment }}",pod=~"streamforge-.*",created_by_kind="ReplicaSet",created_by_name=~"streamforge-.*"}
+            for: 5m
+            labels:
+              severity: critical
+              service: streamforge
+              namespace: {{ .Values.environment }}
+            annotations:
+              summary: "StreamForge Pod {{ "{{ $labels.pod }}" }} is not Running"
+              description: "The Pod has remained outside Running for 5 minutes."
+              action: "Check the Pod events, readiness, and application logs."
           {{- if .Values.prometheus.minioMetrics.enabled }}
           - alert: MinIODown
             expr: up{job="minio-job-bucket"} == 0

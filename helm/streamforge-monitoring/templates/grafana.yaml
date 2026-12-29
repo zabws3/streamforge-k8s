@@ -17,6 +17,8 @@ spec:
       labels:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: grafana
+      annotations:
+        checksum/provisioning: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
     spec:
       securityContext:
         runAsUser: 472

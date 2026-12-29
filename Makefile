@@ -363,8 +363,8 @@ silo-pro:
 validate-monitoring-chart:
 	helm lint helm/streamforge-monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml
 	helm lint helm/streamforge-monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml
-	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring --dry-run=server --kube-context k3d-dev -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml >/dev/null
-	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring --dry-run=server --kube-context k3d-pro -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml >/dev/null
+	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml >/dev/null
+	helm template streamforge-monitoring helm/streamforge-monitoring --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml >/dev/null
 
 # Cada contexto mantiene su propia Release; PRO necesita las credenciales Telegram en un Secret previo.
 deploy-monitoring: deploy-monitoring-dev deploy-monitoring-pro
@@ -372,13 +372,13 @@ deploy-monitoring: deploy-monitoring-dev deploy-monitoring-pro
 deploy-monitoring-dev:
 	@if kubectl --context k3d-dev get nodes -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="DiskPressure")]}{.status}{"\n"}{end}{end}' | grep -q '^True$$'; then echo "ERROR: k3d-dev has DiskPressure; monitoring deployment stopped"; kubectl --context k3d-dev get nodes; exit 1; fi
 	$(MAKE) sync-monitoring-grafana-secret-dev
-	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-dev --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml
+	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-dev --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-dev.yaml --wait --timeout 10m
 
 deploy-monitoring-pro:
 	@if kubectl --context k3d-pro get nodes -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="DiskPressure")]}{.status}{"\n"}{end}{end}' | grep -q '^True$$'; then echo "ERROR: k3d-pro has DiskPressure; monitoring deployment stopped"; kubectl --context k3d-pro get nodes; exit 1; fi
 	$(MAKE) sync-monitoring-grafana-secret-pro
 	$(MAKE) sync-monitoring-telegram-secret-pro
-	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-pro --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml
+	helm upgrade --install streamforge-monitoring helm/streamforge-monitoring --kube-context k3d-pro --namespace monitoring -f helm/streamforge-monitoring/values.yaml -f helm/streamforge-monitoring/values-pro.yaml --wait --timeout 10m
 
 sync-monitoring-grafana-secret-dev:
 	@test -f k8s/dev/secrets.env || (echo "ERROR: falta k8s/dev/secrets.env" && exit 1)

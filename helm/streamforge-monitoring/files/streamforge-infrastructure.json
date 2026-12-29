@@ -50,6 +50,31 @@
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
       },
+      "description": "Current Kubernetes phase of each StreamForge Pod.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 25,
+      "targets": [
+        {
+          "editorMode": "code",
+          "expr": "kube_pod_status_phase{namespace=\"__ENVIRONMENT__\",pod=~\"streamforge-.*\"} == 1 and on (namespace, pod) kube_pod_info{namespace=\"__ENVIRONMENT__\",pod=~\"streamforge-.*\",created_by_kind=\"ReplicaSet\",created_by_name=~\"streamforge-.*\"}",
+          "instant": true,
+          "legendFormat": "{{pod}} — {{phase}}",
+          "refId": "A"
+        }
+      ],
+      "title": "StreamForge Pod status",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
       "description": "CPU cores used by each StreamForge Pod, based on the cAdvisor counter.",
       "fieldConfig": {
         "defaults": {
@@ -161,5 +186,5 @@
   },
   "title": "StreamForge Infrastructure Dashboard",
   "uid": "streamforge-infrastructure",
-  "version": 1
+  "version": 2
 }

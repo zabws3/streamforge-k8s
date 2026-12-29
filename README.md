@@ -2,10 +2,16 @@
 
 ## Monitorización con Helm
 
-El chart `helm/streamforge-monitoring` instala Prometheus, Grafana, Loki y Alloy en
-el namespace `monitoring`. Prometheus obtiene las métricas cAdvisor desde kubelet
-con RBAC; no se ejecuta un cAdvisor independiente ni se montan sockets Docker.
-El dashboard incluye CPU/memoria por Pod, alertas activas y logs.
+El chart `helm/streamforge-monitoring` instala en `monitoring` Prometheus,
+Grafana, Loki, Alloy y kube-state-metrics. Prometheus consulta cAdvisor a través
+del kubelet para métricas de contenedores y kube-state-metrics, limitado al
+namespace de la aplicación, para el estado de los Pods. Alloy descubre Pods
+únicamente en el namespace del entorno y envía sus logs a Loki. No se ejecuta
+un cAdvisor independiente ni se montan sockets Docker.
+
+El dashboard **StreamForge Infrastructure Dashboard** se provisiona
+automáticamente e incluye CPU, memoria y fase actual de cada Pod `streamforge-*`,
+alertas activas y logs del entorno.
 
 Validación e instalación:
 
@@ -13,7 +19,14 @@ Validación e instalación:
 make validate-monitoring-chart
 make deploy-monitoring-dev
 make deploy-monitoring-pro
+# O ambos, en secuencia:
+make deploy-monitoring
 ```
+
+Las releases se llaman `streamforge-monitoring` en ambos contextos (`k3d-dev` y
+`k3d-pro`). Deben existir los namespaces `monitoring`, `dev` y `pro` antes del
+despliegue. La validación del chart es offline; la instalación necesita que los
+contextos estén disponibles en kubeconfig.
 
 Cada clúster mantiene su Release `streamforge-monitoring`. Las credenciales locales
 están en `k8s/dev/secrets.env` y `k8s/pro/secrets.env`, ambos ignorados por Git y
@@ -28,6 +41,18 @@ También puedes sincronizar Grafana manualmente con
 `telegram_bot_token` y `telegram_chat_id` del mismo `secrets.env` se sincronizan
 al Secret `streamforge-telegram`.
 
+Grafana se publica como `ClusterIP`. Para abrirlo localmente, ejecuta en una
+terminal:
+
+```sh
+kubectl --context k3d-dev -n monitoring port-forward svc/streamforge-monitoring-grafana 3000:3000
+# En PRO, usa --context k3d-pro.
+```
+
+Accede a <http://localhost:3000> con las credenciales de
+`streamforge-grafana-admin`. En Grafana abre el dashboard
+**StreamForge Infrastructure Dashboard**.
+
 Para recuperar la contraseña almacenada en el Secret:
 
 ```sh
@@ -35,19 +60,38 @@ kubectl --context k3d-dev get secret streamforge-grafana-admin -n monitoring \
   -o jsonpath='{.data.grafana_admin_password}' | base64 -d
 ```
 
-Para comprobar el scrape, consulta `up{job="kubernetes-cadvisor"}` en Prometheus
-y comprueba las series `container_cpu_usage_seconds_total` y
-`container_memory_working_set_bytes` filtradas por el namespace y Pods
-`streamforge-*`. En Grafana abre **StreamForge Infrastructure Dashboard**. La
-alerta `PrometheusTargetDown` comprueba el scrape de kubelet y
-`StreamForgePodsMissing` detecta la ausencia de métricas de StreamForge.
+Las consultas PromQL principales (sustituye `dev` por `pro` en PRO) son:
 
-Alloy descubre Pods únicamente en el namespace del entorno y los envía a Loki.
-Las métricas de buckets siguen apuntando al endpoint MinIO de Silo; la serie no
-estará disponible mientras Silo no esté listo. Las alertas de salud basadas en
-Docker no se trasladan: cAdvisor no informa del estado de probes/readiness de
-Kubernetes. Se conservan las alertas CPU/memoria, recalculadas respecto a los
-límites del contenedor, y las alertas de indisponibilidad de métricas compatibles.
+```promql
+up{job="kubernetes-cadvisor"}
+sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="dev",container="streamforge",pod=~"streamforge-.*",cpu="total"}[5m]))
+max by (pod) (container_memory_working_set_bytes{namespace="dev",container="streamforge",pod=~"streamforge-.*"})
+kube_pod_status_phase{namespace="dev",pod=~"streamforge-.*"} == 1
+```
+
+Las reglas de Prometheus incluyen `PrometheusTargetDown`,
+`KubeStateMetricsDown`, `StreamForgePodsMissing`, `StreamForgePodNotRunning` y
+alertas de CPU/memoria altas o críticas. En PRO, Alertmanager entrega las alertas
+al receptor Telegram existente. En DEV las reglas se evalúan en Prometheus, pero
+Alertmanager está desactivado; no se configura ni modifica un receptor de
+notificaciones de DEV.
+
+Los PVC de Prometheus, Grafana, Loki y Alloy son persistentes; Alertmanager tiene
+PVC cuando está habilitado (actualmente PRO). Sus tamaños se configuran en
+`helm/streamforge-monitoring/values.yaml`; confirma el estado y espacio libre en
+cada clúster antes de desplegar:
+
+```sh
+kubectl --context k3d-dev -n monitoring get pvc
+kubectl --context k3d-pro -n monitoring get pvc
+```
+
+El scrape de métricas de buckets de MinIO/Silo queda desactivado por defecto:
+el endpoint devuelve `403` con la autenticación actual. No se expone un endpoint
+sin autenticación; habilita `prometheus.minioMetrics` solo después de configurar
+un método de autenticación adecuado. cAdvisor no informa del estado de
+probes/readiness de Kubernetes; el estado de fase de Pods se obtiene de
+kube-state-metrics.
 
 ## Silo y carga de vídeos
 

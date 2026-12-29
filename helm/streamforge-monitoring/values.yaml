@@ -6,6 +6,7 @@ images:
   loki: grafana/loki:latest
   alloy: grafana/alloy:latest
   alertmanager: prom/alertmanager:latest
+  kubeStateMetrics: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0
 
 storageClassName: local-path
 
@@ -25,9 +26,18 @@ prometheus:
   memoryWarning: 85
   memoryCritical: 95
   minioMetrics:
-    enabled: true
+    enabled: false
     service: silo
     port: 9000
+
+kubeStateMetrics:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
 
 grafana:
   adminSecretName: streamforge-grafana-admin
